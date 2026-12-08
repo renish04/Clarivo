@@ -10,3 +10,6 @@ db.sqlite3
 __pycache__/
 *.pyc
 *.pyo
+
+# Provisioned embedding model weights and tokenizer files (download at setup).
+/models/

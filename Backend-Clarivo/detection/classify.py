@@ -1,13 +1,19 @@
 import json
+import logging
 import os
 import re
+import time
 
 from google import genai
 from google.genai import types
 from documents.dynamo import get_document, update_document_classification
+from documents.diagnostics import trace_error, trace_function, trace_stage
+
+logger = logging.getLogger(__name__)
 
 # Initialize the Gemini client. It will automatically pick up GEMINI_API_KEY from the environment.
-gemini_client = genai.Client()
+with trace_stage("classification.gemini_client_init"):
+    gemini_client = genai.Client()
 
 # Values a model reaches for when it has nothing to give. Treated as
 # "not found", so the literal word "null" never becomes a supplier name
@@ -91,14 +97,11 @@ def _clean_supplier_email(value, body):
         return None
 
     if not _EMAIL_SHAPE.match(email):
-        print(f"[CLASSIFY] WARNING: Discarding malformed supplier_email '{email}'.")
+        logger.warning("Discarding malformed supplier email from classification")
         return None
 
     if not _appears_in_body(email, body):
-        print(
-            f"[CLASSIFY] WARNING: Discarding supplier_email '{email}' - it does "
-            "not appear in the document text."
-        )
+        logger.warning("Discarding supplier email absent from document text")
         return None
 
     return email
@@ -150,20 +153,21 @@ def extract_supplier_details(body):
     )
 
 
+@trace_function("classification.classify_document")
 def classify_document(project_id, doc_id):
     """
     Fetches the document from DynamoDB, calls Gemini to classify its intent based on the text,
     and updates the DynamoDB record with doc_type, supplier, supplier_email and a 'classified' status.
     """
-    print(f"\n--- [CLASSIFY] Starting classification for Doc {doc_id} (Project {project_id}) ---")
+    started = time.monotonic()
+    logger.debug("Classification started project_id=%s doc_id=%s", project_id, doc_id)
     doc_item = get_document(project_id, doc_id)
     if not doc_item:
-        print(f"[CLASSIFY] ERROR: Document {doc_id} not found in DynamoDB.")
         raise ValueError(f"Document {doc_id} for project {project_id} not found in DynamoDB.")
 
     body = doc_item.get("body", "")
     if not body:
-        print(f"[CLASSIFY] WARNING: Document body is empty. Defaulting to 'other'.")
+        logger.warning("Empty body; using doc_type=other project_id=%s doc_id=%s", project_id, doc_id)
         update_document_classification(project_id, doc_id, "other", "classified")
         return "other"
 
@@ -188,20 +192,20 @@ def classify_document(project_id, doc_id):
     )
 
     try:
-        print(f"[CLASSIFY] Calling Gemini for intent classification...")
-        response = gemini_client.models.generate_content(
-            model='gemini-3.5-flash-lite',
-            contents=body,
-            config=types.GenerateContentConfig(
-                system_instruction=system_instruction,
-                temperature=0.2,
-                response_mime_type="application/json"
+        with trace_stage("classification.gemini_request", model="gemini-3.5-flash-lite", body_chars=len(body)):
+            response = gemini_client.models.generate_content(
+                model='gemini-3.5-flash-lite',
+                contents=body,
+                config=types.GenerateContentConfig(
+                    system_instruction=system_instruction,
+                    temperature=0.2,
+                    response_mime_type="application/json"
+                )
             )
-        )
 
         raw = _strip_code_fences(response.text)
-        print(f"[CLASSIFY] Gemini raw response: '{raw}'")
-        parsed = json.loads(raw)
+        with trace_stage("classification.parse_response", response_chars=len(raw)):
+            parsed = json.loads(raw)
         if not isinstance(parsed, dict):
             raise ValueError(f"Expected a JSON object, got {type(parsed).__name__}")
 
@@ -214,24 +218,16 @@ def classify_document(project_id, doc_id):
 
         allowed_types = {"invoice", "order", "delivery", "governing", "other"}
         if result_text not in allowed_types:
-            print(f"[CLASSIFY] WARNING: Response '{result_text}' not in allowed types. Defaulting to 'other'.")
+            logger.warning("Unsupported classification type=%s; using doc_type=other project_id=%s doc_id=%s", result_text[:80], project_id, doc_id)
             result_text = "other"
-        else:
-            print(
-                f"[CLASSIFY] SUCCESS: Parsed type as '{result_text}', supplier as "
-                f"'{supplier_name}', supplier email as '{supplier_email}'."
-            )
 
     except Exception as e:
-        print(f"[CLASSIFY] ERROR: Gemini API error during classification: {e}")
+        trace_error("classification.gemini_or_parse", e)
+        logger.warning("Classification request or parsing failed; falling back to doc_type=other project_id=%s doc_id=%s", project_id, doc_id, exc_info=True)
         result_text = "other"
         supplier_name = None
         supplier_email = None
 
-    print(
-        f"[CLASSIFY] Updating DynamoDB with doc_type='{result_text}', supplier='{supplier_name}', "
-        f"supplier_email='{supplier_email}' and status='classified'"
-    )
     update_document_classification(
         project_id,
         doc_id,
@@ -252,12 +248,12 @@ def classify_document(project_id, doc_id):
 
         try:
             if upsert_contact(project_id, supplier_name, supplier_email, source="document"):
-                print(f"[CLASSIFY] Stored contact for '{supplier_name}': {supplier_email}")
-        except Exception as e:
+                logger.debug("Supplier contact stored project_id=%s doc_id=%s", project_id, doc_id)
+        except Exception:
             # A contact only saves the user typing an address into a
             # follow-up later; losing one must not fail the
             # classification that found it.
-            print(f"[CLASSIFY] WARNING: Could not store contact for '{supplier_name}': {e}")
+            logger.warning("Supplier contact could not be stored; classification retained project_id=%s doc_id=%s", project_id, doc_id, exc_info=True)
 
     if result_text in ("order", "delivery", "governing"):
         # New evidence about this supplier invalidates any verdict already
@@ -273,5 +269,5 @@ def classify_document(project_id, doc_id):
             reason=f"a new {result_text} document",
         )
 
-    print(f"--- [CLASSIFY] Complete ---")
+    logger.info("Classification finished project_id=%s doc_id=%s doc_type=%s elapsed_seconds=%.2f", project_id, doc_id, result_text, time.monotonic() - started)
     return result_text

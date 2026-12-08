@@ -26,6 +26,8 @@ import queue
 import threading
 import time
 
+from documents.diagnostics import trace_function
+
 logger = logging.getLogger(__name__)
 
 # How long to wait for the extraction Lambda before declaring failure.
@@ -75,7 +77,7 @@ def enqueue_document(project_id, doc_id):
 
     _ensure_worker_running()
     _queue.put(key)
-    logger.info("Queued document %s (project %s) for ingestion", doc_id, project_id)
+    logger.info("Document queued project_id=%s doc_id=%s", project_id, doc_id)
     return True
 
 
@@ -134,6 +136,7 @@ def _worker_loop():
             _queue.task_done()
 
 
+@trace_function("pipeline.process_document")
 def _process_document(project_id, doc_id):
     """Carry one document from wherever it is through to ``classified``.
 
@@ -143,12 +146,14 @@ def _process_document(project_id, doc_id):
     from documents.dynamo import get_document, update_document_status
     from documents.services import classify_and_mark, embed_and_mark
 
+    started = time.monotonic()
     doc = get_document(project_id, doc_id)
     if doc is None:
         logger.error("Document %s (project %s) not found", doc_id, project_id)
         return
 
     status = doc.get("status")
+    logger.info("Ingestion started project_id=%s doc_id=%s status=%s", project_id, doc_id, status)
 
     # -- Stage 1: wait for the extraction Lambda ----------------------
     if status not in _POST_EXTRACTION_STATUSES:
@@ -162,7 +167,7 @@ def _process_document(project_id, doc_id):
     if not body:
         # Extraction reported success but produced nothing indexable —
         # a blank scan, or a PDF with no extractable text layer.
-        logger.warning("Document %s extracted to an empty body", doc_id)
+        logger.warning("Extraction produced empty text project_id=%s doc_id=%s next_status=failed_extraction", project_id, doc_id)
         update_document_status(project_id, doc_id, "failed_extraction")
         return
 
@@ -177,7 +182,7 @@ def _process_document(project_id, doc_id):
         try:
             embed_and_mark(project_id, doc_id)
         except Exception:
-            logger.exception("Embedding failed for document %s", doc_id)
+            logger.exception("Embedding failed project_id=%s doc_id=%s next_status=failed_embedding", project_id, doc_id)
             # embed_and_mark has already reverted the status to
             # 'extracted'; overwrite that with the terminal failure the
             # Files tab knows how to display.
@@ -190,11 +195,11 @@ def _process_document(project_id, doc_id):
     try:
         classify_and_mark(project_id, doc_id)
     except Exception:
-        logger.exception("Classification failed for document %s", doc_id)
+        logger.exception("Classification failed project_id=%s doc_id=%s next_status=failed_classification", project_id, doc_id)
         update_document_status(project_id, doc_id, "failed_classification")
         return
 
-    logger.info("Ingestion complete for document %s (project %s)", doc_id, project_id)
+    logger.info("Ingestion finished project_id=%s doc_id=%s elapsed_seconds=%.2f", project_id, doc_id, time.monotonic() - started)
 
 
 def _wait_for_extraction(project_id, doc_id):
@@ -210,25 +215,28 @@ def _wait_for_extraction(project_id, doc_id):
     from documents.dynamo import get_document
 
     deadline = time.monotonic() + EXTRACTION_TIMEOUT_SECONDS
+    logger.debug("Waiting for extraction project_id=%s doc_id=%s timeout_seconds=%s", project_id, doc_id, EXTRACTION_TIMEOUT_SECONDS)
 
     while time.monotonic() < deadline:
         doc = get_document(project_id, doc_id)
         status = doc.get("status") if doc else None
 
         if status == "extracted":
+            logger.info("Extraction ready project_id=%s doc_id=%s characters=%s", project_id, doc_id, len(doc.get("body") or ""))
             return doc
 
         if status == "pending_ocr":
             # The Lambda saw an extension it does not handle.  No amount
             # of waiting will change that.
-            logger.warning("Document %s is an unsupported file type", doc_id)
+            logger.warning("Unsupported file type project_id=%s doc_id=%s", project_id, doc_id)
             return None
 
         time.sleep(EXTRACTION_POLL_SECONDS)
 
     logger.error(
-        "Timed out after %ss waiting for extraction of document %s",
+        "Extraction timed out timeout_seconds=%s doc_id=%s project_id=%s",
         EXTRACTION_TIMEOUT_SECONDS,
         doc_id,
+        project_id,
     )
     return None

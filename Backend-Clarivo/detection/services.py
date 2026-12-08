@@ -83,13 +83,15 @@ def reset_supplier_checked_invoices(project_id, supplier, reason="new evidence")
             target_doc_id = doc.get("SK", "").replace("DOC#", "")
             if not target_doc_id:
                 continue
-            print(
+            logger.debug(
                 f"[RESET] Sending invoice {target_doc_id} back to 'classified' "
                 f"due to {reason} from {supplier}"
             )
             reset_document_check_results(project_id, target_doc_id)
             reset_doc_ids.append(target_doc_id)
 
+    if reset_doc_ids:
+        logger.info("Invoices reopened project_id=%s count=%s reason=%s", project_id, len(reset_doc_ids), reason)
     return reset_doc_ids
 
 # Gemini free-tier rate limiting: pause between detection calls.
@@ -105,7 +107,7 @@ def run_detection(project_id):
     Returns the summary dict the endpoint has always returned:
     ``{"clean": n, "flagged": n, "auto_resolved": n, "needs_more_info": n}``.
     """
-    print(f"\n=== [CHECK] Running detection for Project {project_id} ===")
+    logger.info("Project check started project_id=%s", project_id)
 
     # Bring any freshly ingested documents up to ``classified`` first, so
     # that evidence which arrived by email is in Weaviate and carries a
@@ -119,7 +121,7 @@ def run_detection(project_id):
         if doc.get("doc_type") == "invoice" and doc.get("status") == "classified"
     ]
 
-    print(f"[CHECK] Found {len(invoices_to_check)} invoices waiting to be checked.")
+    logger.info("Invoices awaiting check project_id=%s count=%s", project_id, len(invoices_to_check))
 
     summary = {key: 0 for key in _SUMMARY_KEYS}
 
@@ -130,10 +132,10 @@ def run_detection(project_id):
         # duplicating an expensive Gemini detection call — the caller
         # that won will write the findings.
         if not claim_document_status(project_id, doc_id, "classified", "checking"):
-            print(f"[CHECK] Invoice {doc_id} is already being checked elsewhere; skipping.")
+            logger.debug(f"[CHECK] Invoice {doc_id} is already being checked elsewhere; skipping.")
             continue
 
-        print(
+        logger.debug(
             f"\n[CHECK] Processing invoice {i+1}/{len(invoices_to_check)} "
             f"(Doc {doc_id})..."
         )
@@ -146,8 +148,7 @@ def run_detection(project_id):
         except Exception:
             # Put it back so the next run retries it, and keep going:
             # one invoice that trips the LLM must not abandon the rest.
-            logger.exception("Detection failed for invoice %s", doc_id)
-            print(f"[CHECK] ERROR: detection failed for {doc_id}; reverting status.")
+            logger.exception("Invoice check failed; reverting status to classified project_id=%s doc_id=%s", project_id, doc_id)
             update_document_status(project_id, doc_id, "classified")
             continue
 
@@ -159,7 +160,7 @@ def run_detection(project_id):
             summary["needs_more_info"] += 1
             discrepancy_status = "needs_more_info"
 
-        print(f"[CHECK] Saving results to DynamoDB (Status: {discrepancy_status})...")
+        logger.debug(f"[CHECK] Saving results to DynamoDB (Status: {discrepancy_status})...")
         update_document_check_results(
             project_id=project_id,
             doc_id=doc_id,
@@ -169,11 +170,12 @@ def run_detection(project_id):
             table_row_markdown=result.get("table_row_markdown", ""),
             new_status="checked",
         )
+        logger.info("Invoice check saved project_id=%s doc_id=%s outcome=%s", project_id, doc_id, discrepancy_status)
 
         # Gemini free-tier rate limiting (except after the last one).
         if i < len(invoices_to_check) - 1:
-            print(f"[CHECK] Waiting {DETECTION_CALL_DELAY_SECONDS} seconds to respect rate limits...")
+            logger.debug(f"[CHECK] Waiting {DETECTION_CALL_DELAY_SECONDS} seconds to respect rate limits...")
             time.sleep(DETECTION_CALL_DELAY_SECONDS)
 
-    print(f"\n=== [CHECK] Complete. Summary: {summary} ===\n")
+    logger.info("Project check finished project_id=%s summary=%s", project_id, summary)
     return summary

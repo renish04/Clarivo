@@ -358,11 +358,21 @@ On the frontend, `AutomailTab/` holds the tab shell, `AutomailTab` (the connecti
 cd Backend-Clarivo
 python -m venv venv && source venv/bin/activate
 pip install -r requirements.txt
+python scripts/download_embedding_model.py  # one-time model download, before starting Django
 cp .env.example .env   # fill in AWS, DynamoDB, S3, Weaviate, Gemini, and Google OAuth / Gmail values
 python manage.py migrate
 python manage.py createsuperuser
 python manage.py runserver
 ```
+
+The embedding model loads only from `Backend-Clarivo/models/bge-small-en-v1.5/`.
+The setup script pins the model revision and validates a 384-dimension embedding.
+Keep this directory between runs and provision or copy it onto each deployment;
+model files are gitignored. Uploads and searches never download model files at runtime.
+
+Terminal logs default to `INFO`: document progress, check/chat summaries, warnings,
+and failures with tracebacks. Set `CLARIVO_LOG_LEVEL=DEBUG` in the backend `.env`
+and restart the server when detailed ingestion or connection diagnostics are needed.
 
 **Frontend:**
 ```bash

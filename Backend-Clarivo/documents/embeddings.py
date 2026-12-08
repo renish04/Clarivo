@@ -10,11 +10,42 @@ The fastembed model is loaded once at module level (the slow part)
 and reused across calls.
 """
 
+import logging
+from pathlib import Path
+
+from documents.diagnostics import trace_stage
+
 from fastembed import TextEmbedding
+
+logger = logging.getLogger(__name__)
 
 # BAAI/bge-small-en-v1.5 — 384-dim, strong accuracy-to-size ratio.
 # Loaded once; subsequent calls to embed_text() are fast.
-_model = TextEmbedding("BAAI/bge-small-en-v1.5")
+MODEL_DIR = Path(__file__).resolve().parent.parent / "models" / "bge-small-en-v1.5"
+_REQUIRED_MODEL_FILES = (
+    "model_optimized.onnx",
+    "config.json",
+    "tokenizer.json",
+    "tokenizer_config.json",
+    "special_tokens_map.json",
+)
+
+with trace_stage("model.load", model="BAAI/bge-small-en-v1.5", network="disabled; local files only"):
+    missing = [name for name in _REQUIRED_MODEL_FILES if not (MODEL_DIR / name).is_file()]
+    if missing:
+        raise FileNotFoundError(
+            f"Local embedding model is incomplete at {MODEL_DIR}. "
+            f"Missing: {', '.join(missing)}. "
+            "From Backend-Clarivo, run python scripts/download_embedding_model.py "
+            "during setup, or copy the complete model directory from another installation."
+        )
+    _model = TextEmbedding(
+        "BAAI/bge-small-en-v1.5",
+        specific_model_path=str(MODEL_DIR),
+        cache_dir=str(MODEL_DIR),
+        local_files_only=True,
+    )
+logger.info("Local embedding model ready model=BAAI/bge-small-en-v1.5 dimensions=384 path=%s", MODEL_DIR)
 
 
 def embed_text(text: str) -> list[float]:
