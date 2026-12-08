@@ -66,14 +66,14 @@ def get_chat_context(project_id, selected_doc_id, question, top_k=15):
         come back empty rather than raising — the assistant can still
         answer from the stored analysis and conversation history.
     """
-    print(
+    logger.debug(
         f"\n--- [CHAT RETRIEVAL] Project {project_id}, "
         f"selected doc {selected_doc_id}, top_k={top_k} ---"
     )
 
     # 1. Embed the *question* — the query here is what the user asked,
     #    not a document body.
-    print(f"[CHAT RETRIEVAL] Embedding question ({len(question)} chars)...")
+    logger.debug(f"[CHAT RETRIEVAL] Embedding question ({len(question)} chars)...")
     query_vector = embed_text(question)
 
     # 2. Hybrid search, scoped to the project but NOT excluding the
@@ -89,16 +89,15 @@ def get_chat_context(project_id, selected_doc_id, question, top_k=15):
             filters=Filter.by_property("project_id").equal(str(project_id)),
         )
         objects = response.objects
-        print(f"[CHAT RETRIEVAL] SUCCESS: {len(objects)} chunk(s) returned.")
-    except Exception as e:
-        logger.exception(f"Weaviate hybrid search failed for project {project_id}: {e}")
-        print(f"[CHAT RETRIEVAL] ERROR: Weaviate search failed: {e}")
+        logger.debug(f"[CHAT RETRIEVAL] SUCCESS: {len(objects)} chunk(s) returned.")
+    except Exception:
+        logger.warning("Chat retrieval failed; continuing with document and history project_id=%s doc_id=%s", project_id, selected_doc_id, exc_info=True)
         return "", []
     finally:
         client.close()
 
     if not objects:
-        print("--- [CHAT RETRIEVAL] No chunks matched ---\n")
+        logger.debug("--- [CHAT RETRIEVAL] No chunks matched ---\n")
         return "", []
 
     # 3. Resolve filenames — one batched read for all distinct doc_ids,
@@ -132,11 +131,11 @@ def get_chat_context(project_id, selected_doc_id, question, top_k=15):
             used_filenames.append(filename)
 
     context_string = "".join(context_parts)
-    print(
+    logger.debug(
         f"[CHAT RETRIEVAL] Built context from {len(context_parts)} chunk(s) "
         f"across {len(used_filenames)} document(s): {used_filenames}"
     )
-    print("--- [CHAT RETRIEVAL] Complete ---\n")
+    logger.debug("--- [CHAT RETRIEVAL] Complete ---\n")
 
     # 5.
     return context_string, used_filenames

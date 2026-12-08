@@ -22,6 +22,8 @@ other caller can pick it up.
 import logging
 import time
 
+from documents.diagnostics import trace_function
+
 from documents.dynamo import (
     claim_document_status,
     get_document,
@@ -43,6 +45,7 @@ GEMINI_CALL_DELAY_SECONDS = 2
 CORRESPONDENCE_DOC_TYPE = "correspondence"
 
 
+@trace_function("services.embed_and_mark")
 def embed_and_mark(project_id, doc_id):
     """Chunk and embed one document, moving ``extracted`` -> ``embedded``.
 
@@ -55,12 +58,13 @@ def embed_and_mark(project_id, doc_id):
     caller to log or surface.
     """
     if not claim_document_status(project_id, doc_id, "extracted", "embedding"):
-        logger.info(
+        logger.debug(
             "Document %s not claimable for embedding (already in progress or done)",
             doc_id,
         )
         return False
 
+    started = time.monotonic()
     try:
         doc = get_document(project_id, doc_id)
         if doc is None:
@@ -84,8 +88,9 @@ def embed_and_mark(project_id, doc_id):
             doc_id=doc_id,
             body_text=body_text,
         )
-        logger.info("Embedded document %s into %s chunk(s)", doc_id, chunks)
+        logger.info("Embedding finished project_id=%s doc_id=%s chunks=%s elapsed_seconds=%.2f", project_id, doc_id, chunks, time.monotonic() - started)
     except Exception:
+        logger.debug("Reverting embedding claim project_id=%s doc_id=%s status=extracted", project_id, doc_id)
         update_document_status(project_id, doc_id, "extracted")
         raise
 
@@ -93,6 +98,7 @@ def embed_and_mark(project_id, doc_id):
     return True
 
 
+@trace_function("services.classify_and_mark")
 def classify_and_mark(project_id, doc_id):
     """Classify one document, moving ``embedded`` -> ``classified``.
 
@@ -107,7 +113,7 @@ def classify_and_mark(project_id, doc_id):
     and the exception is re-raised.
     """
     if not claim_document_status(project_id, doc_id, "embedded", "classifying"):
-        logger.info(
+        logger.debug(
             "Document %s not claimable for classification "
             "(already in progress or done)",
             doc_id,
@@ -119,6 +125,7 @@ def classify_and_mark(project_id, doc_id):
 
         classify_document(project_id, doc_id)
     except Exception:
+        logger.debug("Reverting classification claim project_id=%s doc_id=%s status=embedded", project_id, doc_id)
         update_document_status(project_id, doc_id, "embedded")
         raise
 

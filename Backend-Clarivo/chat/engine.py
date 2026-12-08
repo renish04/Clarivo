@@ -145,13 +145,12 @@ def answer_question(project_id, doc_id, question):
         sources rather than an exception, so the endpoint stays up and
         the conversation survives one bad call.
     """
-    print(f"\n=== [CHAT] Question about doc {doc_id} (project {project_id}) ===")
+    logger.debug(f"\n=== [CHAT] Question about doc {doc_id} (project {project_id}) ===")
 
     # 1. The selected document, in full.
     doc = get_document(project_id, doc_id)
     if doc is None:
         logger.error(f"Chat: document {doc_id} (project {project_id}) not found.")
-        print(f"[CHAT] ERROR: Document {doc_id} not found.")
         return {
             "answer": "I could not find that document in this project.",
             "sources": [],
@@ -166,7 +165,7 @@ def answer_question(project_id, doc_id, question):
 
     # 2. Clarivo's own prior analysis, if detection has run.
     analysis_block = _format_analysis(doc)
-    print(
+    logger.debug(
         f"[CHAT] Document: {filename} (type: {doc_type}, "
         f"checked: {bool(doc.get('discrepancy_status'))})"
     )
@@ -183,7 +182,7 @@ def answer_question(project_id, doc_id, question):
     # 4. Recent conversation, so follow-up questions make sense.
     history = get_history(project_id, doc_id, limit=HISTORY_LIMIT)
     history_block = _format_history(history)
-    print(f"[CHAT] Replaying {len(history)} previous message(s) into the prompt.")
+    logger.debug(f"[CHAT] Replaying {len(history)} previous message(s) into the prompt.")
 
     # 5. Assemble the user message in the order the system prompt tells
     #    the model to expect it.
@@ -197,7 +196,7 @@ def answer_question(project_id, doc_id, question):
 
     # 6 + 7. Call Gemini, never letting a failure reach the endpoint.
     try:
-        print(f"[CHAT] Calling Gemini ({CHAT_MODEL})...")
+        logger.debug(f"[CHAT] Calling Gemini ({CHAT_MODEL})...")
         response = gemini_client.models.generate_content(
             model=CHAT_MODEL,
             contents=user_message,
@@ -211,13 +210,11 @@ def answer_question(project_id, doc_id, question):
         if not answer:
             # A blocked or empty completion is a failure to answer, not
             # an answer of "".
-            logger.warning(f"Chat: Gemini returned no text for doc {doc_id}.")
-            print("[CHAT] WARNING: Gemini returned an empty response.")
+            logger.warning("Chat returned no text; using fallback response project_id=%s doc_id=%s", project_id, doc_id)
             return _failure_response()
 
-    except Exception as e:
-        logger.exception(f"Chat: Gemini API error for doc {doc_id}: {e}")
-        print(f"[CHAT] ERROR: Gemini API error: {e}")
+    except Exception:
+        logger.warning("Chat generation failed; using fallback response project_id=%s doc_id=%s", project_id, doc_id, exc_info=True)
         return _failure_response()
 
     # The selected document is always a source — it was passed in full,
@@ -226,7 +223,6 @@ def answer_question(project_id, doc_id, question):
     if filename not in sources:
         sources.append(filename)
 
-    print(f"[CHAT] SUCCESS: answered in {len(answer)} chars. Sources: {sources}")
-    print("=== [CHAT] Complete ===\n")
+    logger.info("Chat answer ready project_id=%s doc_id=%s characters=%s sources=%s", project_id, doc_id, len(answer), len(sources))
 
     return {"answer": answer, "sources": sources}

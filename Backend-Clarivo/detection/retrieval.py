@@ -15,14 +15,14 @@ def get_project_context(project_id, exclude_doc_id, query_text, token_budget=200
     Returns:
         tuple: (context_string, list_of_included_filenames)
     """
-    print(f"\n--- [RETRIEVAL] Fetching context for project {project_id}, excluding doc {exclude_doc_id} ---")
+    logger.debug(f"\n--- [RETRIEVAL] Fetching context for project {project_id}, excluding doc {exclude_doc_id} ---")
     
     # 1. Embed query_text
-    print(f"[RETRIEVAL] Generating embedding for query_text (length: {len(query_text)} chars)...")
+    logger.debug(f"[RETRIEVAL] Generating embedding for query_text (length: {len(query_text)} chars)...")
     query_vector = embed_text(query_text)
     
     # 2. Run hybrid search against Weaviate
-    print(f"[RETRIEVAL] Running Weaviate hybrid search...")
+    logger.debug(f"[RETRIEVAL] Running Weaviate hybrid search...")
     client = get_weaviate_client()
     try:
         collection = client.collections.get(COLLECTION_NAME)
@@ -39,10 +39,9 @@ def get_project_context(project_id, exclude_doc_id, query_text, token_budget=200
         )
         
         objects = response.objects
-        print(f"[RETRIEVAL] SUCCESS: Weaviate search returned {len(objects)} chunk results.")
-    except Exception as e:
-        logger.error(f"Weaviate search failed: {e}")
-        print(f"[RETRIEVAL] ERROR: Weaviate search failed: {e}")
+        logger.debug(f"[RETRIEVAL] SUCCESS: Weaviate search returned {len(objects)} chunk results.")
+    except Exception:
+        logger.warning("Context retrieval failed; continuing without related context project_id=%s doc_id=%s", project_id, exclude_doc_id, exc_info=True)
         objects = []
     finally:
         client.close()
@@ -72,7 +71,7 @@ def get_project_context(project_id, exclude_doc_id, query_text, token_budget=200
         return doc_meta[doc_id]
 
     # 4. Walk the ranked results in order, building a labeled context string
-    print(f"[RETRIEVAL] Assembling context blocks (budget: {token_budget} tokens)...")
+    logger.debug(f"[RETRIEVAL] Assembling context blocks (budget: {token_budget} tokens)...")
     context_parts = []
     included_filenames = set()
     current_tokens = 0
@@ -106,7 +105,7 @@ def get_project_context(project_id, exclude_doc_id, query_text, token_budget=200
         approx_tokens = int(words * 1.3)
         
         if current_tokens + approx_tokens > token_budget:
-            print(f"[RETRIEVAL] Token budget reached. Stopping early.")
+            logger.debug(f"[RETRIEVAL] Token budget reached. Stopping early.")
             break
             
         context_parts.append(block)
@@ -114,7 +113,7 @@ def get_project_context(project_id, exclude_doc_id, query_text, token_budget=200
         current_tokens += approx_tokens
 
     context_string = "".join(context_parts)
-    print(f"[RETRIEVAL] Assembly complete. Included {len(included_filenames)} unique documents: {list(included_filenames)}")
-    print(f"[RETRIEVAL] Total approximate tokens used: {current_tokens}")
-    print(f"--- [RETRIEVAL] Complete ---\n")
+    logger.debug(f"[RETRIEVAL] Assembly complete. Included {len(included_filenames)} unique documents: {list(included_filenames)}")
+    logger.debug(f"[RETRIEVAL] Total approximate tokens used: {current_tokens}")
+    logger.debug(f"--- [RETRIEVAL] Complete ---\n")
     return context_string, list(included_filenames)

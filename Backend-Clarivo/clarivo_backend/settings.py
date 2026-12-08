@@ -208,3 +208,31 @@ if PUBLIC_HOSTNAME:
     # localhost allowance Django grants while DEBUG is on, so the local
     # development hosts have to be re-listed alongside the tunnel.
     ALLOWED_HOSTS += ['localhost', '127.0.0.1', '[::1]', PUBLIC_HOSTNAME]
+
+
+# Normal operation shows lifecycle summaries, warnings and failures. Enable
+# DEBUG temporarily to include detailed ingestion and connection diagnostics.
+LOGGING = {
+    'version': 1,
+    'disable_existing_loggers': False,
+    'formatters': {
+        'system': {
+            'format': '%(asctime)s %(levelname)s %(name)s | %(message)s',
+            'datefmt': '%Y-%m-%d %H:%M:%S',
+        },
+    },
+    'handlers': {
+        'console': {
+            'class': 'logging.StreamHandler',
+            'formatter': 'system',
+        },
+    },
+    'loggers': {
+        name: {
+            'handlers': ['console'],
+            'level': os.environ.get('CLARIVO_LOG_LEVEL', 'INFO').upper(),
+            'propagate': False,
+        }
+        for name in ('documents', 'detection', 'mail', 'chat', 'projects')
+    },
+}

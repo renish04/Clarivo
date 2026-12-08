@@ -7,16 +7,21 @@ The connection is created on demand and re-used within each caller's
 context-manager block.
 """
 
+import logging
+
 import weaviate
 from django.conf import settings
 from weaviate.classes.config import Configure, DataType, Property
 from weaviate.classes.data import DataObject
 from weaviate.classes.init import Auth
 
+from documents.diagnostics import trace_error, trace_event, trace_function, trace_stage
+
 # Collection name — single source of truth so every module agrees.
 COLLECTION_NAME = "DocumentChunk"
 
 
+@trace_function("weaviate.connect")
 def get_weaviate_client() -> weaviate.WeaviateClient:
     """Return a *connected* ``WeaviateClient`` for Weaviate Cloud.
 
@@ -35,6 +40,7 @@ def get_weaviate_client() -> weaviate.WeaviateClient:
     weaviate.WeaviateClient
         An already-connected client instance.
     """
+    trace_event("weaviate.connect", "CONFIG", endpoint=settings.WEAVIATE_URL, api_key_configured=bool(settings.WEAVIATE_API_KEY))
     client = weaviate.connect_to_weaviate_cloud(
         cluster_url=settings.WEAVIATE_URL,
         auth_credentials=Auth.api_key(settings.WEAVIATE_API_KEY),
@@ -42,6 +48,7 @@ def get_weaviate_client() -> weaviate.WeaviateClient:
     return client
 
 
+@trace_function("weaviate.ensure_collection")
 def ensure_collection_exists(client: weaviate.WeaviateClient) -> None:
     """Create the ``DocumentChunk`` collection if it does not yet exist.
 
@@ -60,9 +67,13 @@ def ensure_collection_exists(client: weaviate.WeaviateClient) -> None:
     chunk_index : INT
         Zero-based position of this chunk within its parent document.
     """
-    if client.collections.exists(COLLECTION_NAME):
+    with trace_stage("weaviate.collection_exists", collection=COLLECTION_NAME):
+        exists = client.collections.exists(COLLECTION_NAME)
+    trace_event("weaviate.collection_exists", "RESULT", exists=exists)
+    if exists:
         return
 
+    trace_event("weaviate.collection_create", "START", collection=COLLECTION_NAME)
     client.collections.create(
         name=COLLECTION_NAME,
         properties=[
@@ -72,8 +83,10 @@ def ensure_collection_exists(client: weaviate.WeaviateClient) -> None:
             Property(name="chunk_index", data_type=DataType.INT),
         ],
     )
+    trace_event("weaviate.collection_create", "OK", level=logging.INFO, collection=COLLECTION_NAME)
 
 
+@trace_function("embedding.embed_document")
 def embed_document(project_id: str, doc_id: str, body_text: str) -> int:
     """Chunk, embed, and index a document into Weaviate.
 
@@ -96,7 +109,8 @@ def embed_document(project_id: str, doc_id: str, body_text: str) -> int:
     int
         The number of chunks successfully inserted.
     """
-    from documents.embeddings import chunk_text, embed_text
+    with trace_stage("embedding.import_model"):
+        from documents.embeddings import chunk_text, embed_text
 
     chunks = chunk_text(body_text)
 
@@ -118,10 +132,31 @@ def embed_document(project_id: str, doc_id: str, body_text: str) -> int:
     client = get_weaviate_client()
     try:
         ensure_collection_exists(client)
-        collection = client.collections.get(COLLECTION_NAME)
-        collection.data.insert_many(data_objects)
+        with trace_stage("weaviate.collection_get", collection=COLLECTION_NAME):
+            collection = client.collections.get(COLLECTION_NAME)
+        with trace_stage("weaviate.insert_many", objects=len(data_objects)):
+            result = collection.data.insert_many(data_objects)
+            # Observe partial batch failures too; preserve the existing return
+            # and status behaviour even when Weaviate reports per-object errors.
+            try:
+                errors = getattr(result, "errors", {}) or {}
+                trace_event(
+                    "weaviate.insert_many", "RESULT",
+                    level=logging.ERROR if errors else logging.DEBUG,
+                    has_errors=getattr(result, "has_errors", None),
+                    error_count=len(errors),
+                    uuid_count=len(getattr(result, "uuids", {}) or {}),
+                )
+                # Keep even a large rejected batch from flooding the terminal.
+                for position, (index, error) in enumerate(errors.items()):
+                    if position >= 5:
+                        break
+                    trace_event("weaviate.insert_many", "OBJECT_ERROR", level=logging.ERROR, chunk_index=index, message=getattr(error, "message", "No message supplied"))
+            except Exception as error:
+                trace_error("weaviate.batch_diagnostics_only", error)
     finally:
-        client.close()
+        with trace_stage("weaviate.close"):
+            client.close()
 
     return len(data_objects)
 
